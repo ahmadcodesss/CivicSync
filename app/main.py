@@ -3,7 +3,7 @@ from sqlmodel import Session, text
 from app.db.session import engine
 from app.api.v1.router import api_router
 
-app = FastAPI(title="CivicSync API")
+app = FastAPI(title="CivicSync ")
 
 app.include_router(api_router, prefix="/api/v1")
 
