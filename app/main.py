@@ -1,8 +1,11 @@
 from fastapi import FastAPI
 from sqlmodel import Session, text
 from app.db.session import engine
+from app.api.v1.router import api_router
 
 app = FastAPI(title="CivicSync API")
+
+app.include_router(api_router, prefix="/api/v1")
 
 
 @app.get("/")
