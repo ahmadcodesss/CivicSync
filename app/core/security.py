@@ -6,6 +6,17 @@ from jose import jwt, JWTError
 
 from app.core.config import settings
 
+from fastapi import Cookie, HTTPException, status
+
+
+def get_current_user_id(access_token: str = Cookie(default=None)) -> dict:
+    if not access_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    payload = decode_access_token(access_token)
+    if not payload:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    return payload
+
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 def hash_password(password: str) -> str:
