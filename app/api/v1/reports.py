@@ -9,6 +9,13 @@ from app.models.status_history import StatusHistory
 from app.schemas.report import ReportCreate, ReportResponse
 from app.core.security import get_current_user_id
 
+
+import cloudinary.uploader
+from fastapi import UploadFile, File
+from app.models.report_media import ReportMedia, MediaType
+from app.schemas.report_media import ReportMediaResponse
+import app.core.cloudinary_config  
+
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 
@@ -117,3 +124,46 @@ def update_status(
     db.commit()
 
     return report
+
+
+@router.post("/{report_id}/media", response_model=ReportMediaResponse)
+def upload_report_media(
+    report_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_id),
+):
+    report = db.get(Report, report_id)
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if report.reporter_id != int(current_user["sub"]):
+        raise HTTPException(status_code=403, detail="Only the reporter can add media to this report")
+
+    content_type = file.content_type or ""
+    if content_type.startswith("image/"):
+        media_type = MediaType.photo
+        resource_type = "image"
+    elif content_type.startswith("video/"):
+        media_type = MediaType.video
+        resource_type = "video"
+    elif content_type.startswith("audio/"):
+        media_type = MediaType.audio
+        resource_type = "video"  # Cloudinary treats audio under "video" resource type
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported file type")
+
+    upload_result = cloudinary.uploader.upload(
+        file.file,
+        resource_type=resource_type,
+        folder="civicsync_reports",
+    )
+
+    media = ReportMedia(
+        report_id=report.id,
+        file_url=upload_result["secure_url"],
+        file_type=media_type,
+    )
+    db.add(media)
+    db.commit()
+    db.refresh(media)
+    return media
