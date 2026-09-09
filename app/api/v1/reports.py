@@ -1,20 +1,18 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlmodel import Session, select
 from pydantic import BaseModel
+import cloudinary.uploader
 
 from app.db.session import get_db
 from app.models.report import Report, ReportStatus
 from app.models.status_history import StatusHistory
-from app.schemas.report import ReportCreate, ReportResponse
-from app.core.security import get_current_user_id
-
-
-import cloudinary.uploader
-from fastapi import UploadFile, File
 from app.models.report_media import ReportMedia, MediaType
+from app.schemas.report import ReportCreate, ReportResponse
 from app.schemas.report_media import ReportMediaResponse
-import app.core.cloudinary_config  
+from app.schemas.status_history import StatusHistoryResponse
+from app.core.security import get_current_user_id
+import app.core.cloudinary_config  # noqa: F401
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -55,12 +53,54 @@ def list_reports(db: Session = Depends(get_db)):
     return reports
 
 
+@router.get("/mine", response_model=list[ReportResponse])
+def get_my_reports(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_id),
+):
+    if current_user["role"] != "citizen":
+        raise HTTPException(status_code=403, detail="Only citizens have submitted reports")
+
+    reports = db.exec(
+        select(Report).where(Report.reporter_id == int(current_user["sub"]))
+    ).all()
+    return reports
+
+
+@router.get("/claimed", response_model=list[ReportResponse])
+def get_claimed_reports(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_id),
+):
+    if current_user["role"] != "organization":
+        raise HTTPException(status_code=403, detail="Only organizations have claimed reports")
+
+    reports = db.exec(
+        select(Report).where(Report.claimed_by_org_id == int(current_user["sub"]))
+    ).all()
+    return reports
+
+
 @router.get("/{report_id}", response_model=ReportResponse)
 def get_report(report_id: int, db: Session = Depends(get_db)):
     report = db.get(Report, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
     return report
+
+
+@router.get("/{report_id}/history", response_model=list[StatusHistoryResponse])
+def get_report_history(report_id: int, db: Session = Depends(get_db)):
+    report = db.get(Report, report_id)
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    history = db.exec(
+        select(StatusHistory)
+        .where(StatusHistory.report_id == report_id)
+        .order_by(StatusHistory.timestamp)
+    ).all()
+    return history
 
 
 @router.post("/{report_id}/claim", response_model=ReportResponse)
@@ -148,7 +188,7 @@ def upload_report_media(
         resource_type = "video"
     elif content_type.startswith("audio/"):
         media_type = MediaType.audio
-        resource_type = "video"  # Cloudinary treats audio under "video" resource type
+        resource_type = "video"
     else:
         raise HTTPException(status_code=400, detail="Unsupported file type")
 
