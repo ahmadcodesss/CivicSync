@@ -7,11 +7,16 @@ from app.models.organization import OrganizationProfile
 from app.schemas.user import UserRegister, UserLogin, UserResponse
 from app.core.security import hash_password, verify_password, create_access_token
 
+
+from fastapi import Request
+from app.core.limiter import limiter
+
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.post("/register", response_model=UserResponse)
-def register(payload: UserRegister, db: Session = Depends(get_db)):
+@limiter.limit("5/minute")
+def register(request: Request, payload: UserRegister, db: Session = Depends(get_db)):
     existing = db.exec(select(User).where(User.email == payload.email)).first()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -39,7 +44,8 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
 
 
 @router.post("/login")
-def login(payload: UserLogin, response: Response, db: Session = Depends(get_db)):
+@limiter.limit("5/minute")
+def login(request: Request, payload: UserLogin, response: Response, db: Session = Depends(get_db)):
     user = db.exec(select(User).where(User.email == payload.email)).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
