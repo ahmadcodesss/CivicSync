@@ -5,13 +5,28 @@ from app.db.session import get_db
 from app.models.user import User, UserRole
 from app.models.organization import OrganizationProfile
 from app.schemas.user import UserRegister, UserLogin, UserResponse
-from app.core.security import hash_password, verify_password, create_access_token
+from app.core.security import hash_password, verify_password, create_access_token, get_current_user_id
 
 
 from fastapi import Request
 from app.core.limiter import limiter
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+
+
+@router.get("/me", response_model=UserResponse)
+def get_me(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_id),
+):
+    user = db.get(User, int(current_user["sub"]))
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
 
 
 @router.post("/register", response_model=UserResponse)
