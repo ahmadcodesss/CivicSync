@@ -76,3 +76,11 @@ def login(request: Request, payload: UserLogin, response: Response, db: Session 
         max_age=3600,
     )
     return {"message": "Login successful", "role": user.role}
+
+
+
+
+@router.post("/logout")
+def logout(response: Response):
+    response.delete_cookie(key="access_token", httponly=True, samesite="lax")
+    return {"message": "Logged out"}
