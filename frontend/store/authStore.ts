@@ -15,7 +15,7 @@ type AuthState = {
   loading: boolean;
   checked: boolean;
   fetchUser: () => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
 };
 
 export const useAuthStore = create<AuthState>((set) => ({
@@ -31,7 +31,11 @@ export const useAuthStore = create<AuthState>((set) => ({
       set({ user: null, loading: false, checked: true });
     }
   },
-  logout: () => {
-    set({ user: null });
+  logout: async () => {
+    try {
+      await api.post("/auth/logout");
+    } finally {
+      set({ user: null, checked: true });
+    }
   },
 }));
