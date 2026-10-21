@@ -1,9 +1,13 @@
-// app/login/page.tsx
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { api } from "@/lib/api";
+import { useAuthStore } from "@/store/authStore";
 
 export default function LoginPage() {
+  const router = useRouter();
+  const fetchUser = useAuthStore((s) => s.fetchUser);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -14,20 +18,12 @@ export default function LoginPage() {
     setError("");
     setLoading(true);
     try {
-      const res = await fetch("http://127.0.0.1:8000/api/v1/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ email, password }),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.detail || "Login failed");
-      }
-      const data = await res.json();
-      window.location.href = data.role === "organization" ? "/org" : "/dashboard";
+      const res = await api.post("/auth/login", { email, password });
+      await fetchUser();
+      router.push(res.data.role === "organization" ? "/org" : "/dashboard");
     } catch (err: any) {
-      setError(err.message || "Something went wrong. Try again.");
+      const detail = err.response?.data?.detail;
+      setError(typeof detail === "string" ? detail : "Something went wrong. Try again.");
     } finally {
       setLoading(false);
     }
