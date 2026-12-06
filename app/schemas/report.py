@@ -8,9 +8,8 @@ class ReportCreate(BaseModel):
     title: str
     description: str
     category_id: int
+    area_id: int
     severity: Severity
-    latitude: float
-    longitude: float
     address: Optional[str] = None
 
 
@@ -19,13 +18,12 @@ class ReportResponse(BaseModel):
     title: str
     description: str
     category_id: int
+    area_id: int
     severity: Severity
-    latitude: float
-    longitude: float
     address: Optional[str]
     status: ReportStatus
     reporter_id: int
-    claimed_by_org_id: Optional[int]
+    organization_id: Optional[int]
     created_at: datetime
     updated_at: datetime
 
