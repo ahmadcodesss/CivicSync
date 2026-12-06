@@ -6,6 +6,9 @@ import cloudinary.uploader
 
 from app.db.session import get_db
 from app.models.report import Report, ReportStatus
+from app.models.category import Category
+from app.models.area import Area
+from app.models.organization import OrganizationProfile
 from app.models.status_history import StatusHistory
 from app.models.report_media import ReportMedia, MediaType
 from app.schemas.report import ReportCreate, ReportResponse
@@ -22,6 +25,13 @@ class StatusUpdate(BaseModel):
     note: Optional[str] = None
 
 
+def _get_org_id(db: Session, user_id: int) -> Optional[int]:
+    profile = db.exec(
+        select(OrganizationProfile).where(OrganizationProfile.user_id == user_id)
+    ).first()
+    return profile.id if profile else None
+
+
 @router.post("/", response_model=ReportResponse)
 def create_report(
     payload: ReportCreate,
@@ -31,13 +41,19 @@ def create_report(
     if current_user["role"] != "citizen":
         raise HTTPException(status_code=403, detail="Only citizens can create reports")
 
+    if not db.get(Category, payload.category_id):
+        raise HTTPException(status_code=404, detail="Category not found")
+    if not db.get(Area, payload.area_id):
+        raise HTTPException(status_code=404, detail="Area not found")
+
+    # NOTE: routing (category + area -> organization) arrives in the next step.
+    # Until then every new report is saved as waiting_for_org.
     report = Report(
         title=payload.title,
         description=payload.description,
         category_id=payload.category_id,
+        area_id=payload.area_id,
         severity=payload.severity,
-        latitude=payload.latitude,
-        longitude=payload.longitude,
         address=payload.address,
         reporter_id=int(current_user["sub"]),
     )
@@ -67,20 +83,6 @@ def get_my_reports(
     return reports
 
 
-@router.get("/claimed", response_model=list[ReportResponse])
-def get_claimed_reports(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user_id),
-):
-    if current_user["role"] != "organization":
-        raise HTTPException(status_code=403, detail="Only organizations have claimed reports")
-
-    reports = db.exec(
-        select(Report).where(Report.claimed_by_org_id == int(current_user["sub"]))
-    ).all()
-    return reports
-
-
 @router.get("/{report_id}", response_model=ReportResponse)
 def get_report(report_id: int, db: Session = Depends(get_db)):
     report = db.get(Report, report_id)
@@ -103,39 +105,6 @@ def get_report_history(report_id: int, db: Session = Depends(get_db)):
     return history
 
 
-@router.post("/{report_id}/claim", response_model=ReportResponse)
-def claim_report(
-    report_id: int,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user_id),
-):
-    if current_user["role"] != "organization":
-        raise HTTPException(status_code=403, detail="Only organizations can claim reports")
-
-    report = db.get(Report, report_id)
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found")
-    if report.claimed_by_org_id is not None:
-        raise HTTPException(status_code=400, detail="Report already claimed")
-
-    report.claimed_by_org_id = int(current_user["sub"])
-    report.status = ReportStatus.received
-    db.add(report)
-    db.commit()
-    db.refresh(report)
-
-    history = StatusHistory(
-        report_id=report.id,
-        status=ReportStatus.received,
-        note="Claimed by organization",
-        changed_by_id=int(current_user["sub"]),
-    )
-    db.add(history)
-    db.commit()
-
-    return report
-
-
 @router.patch("/{report_id}/status", response_model=ReportResponse)
 def update_status(
     report_id: int,
@@ -143,11 +112,16 @@ def update_status(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_id),
 ):
+    if current_user["role"] != "organization":
+        raise HTTPException(status_code=403, detail="Only organizations can update status")
+
     report = db.get(Report, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
-    if report.claimed_by_org_id != int(current_user["sub"]):
-        raise HTTPException(status_code=403, detail="Only the claiming organization can update status")
+
+    org_id = _get_org_id(db, int(current_user["sub"]))
+    if org_id is None or report.organization_id != org_id:
+        raise HTTPException(status_code=403, detail="Only the assigned organization can update status")
 
     report.status = payload.status
     db.add(report)
