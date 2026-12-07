@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlmodel import Session, select
@@ -15,6 +16,7 @@ from app.schemas.report import ReportCreate, ReportResponse
 from app.schemas.report_media import ReportMediaResponse
 from app.schemas.status_history import StatusHistoryResponse
 from app.core.security import get_current_user_id
+from app.services.report_service import route_report
 import app.core.cloudinary_config  # noqa: F401
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -32,6 +34,20 @@ def _get_org_id(db: Session, user_id: int) -> Optional[int]:
     return profile.id if profile else None
 
 
+def _ensure_can_view(db: Session, report: Report, current_user: dict) -> None:
+    """Only the citizen who made the report, or the organization it is assigned to."""
+    user_id = int(current_user["sub"])
+    if current_user["role"] == "citizen":
+        allowed = report.reporter_id == user_id
+    elif current_user["role"] == "organization":
+        org_id = _get_org_id(db, user_id)
+        allowed = org_id is not None and report.organization_id == org_id
+    else:
+        allowed = False
+    if not allowed:
+        raise HTTPException(status_code=403, detail="You do not have access to this report")
+
+
 @router.post("/", response_model=ReportResponse)
 def create_report(
     payload: ReportCreate,
@@ -46,8 +62,6 @@ def create_report(
     if not db.get(Area, payload.area_id):
         raise HTTPException(status_code=404, detail="Area not found")
 
-    # NOTE: routing (category + area -> organization) arrives in the next step.
-    # Until then every new report is saved as waiting_for_org.
     report = Report(
         title=payload.title,
         description=payload.description,
@@ -57,6 +71,7 @@ def create_report(
         address=payload.address,
         reporter_id=int(current_user["sub"]),
     )
+    route_report(db, report)  # sets organization_id and status (assigned / waiting_for_org)
     db.add(report)
     db.commit()
     db.refresh(report)
@@ -64,9 +79,26 @@ def create_report(
 
 
 @router.get("/", response_model=list[ReportResponse])
-def list_reports(db: Session = Depends(get_db)):
-    reports = db.exec(select(Report)).all()
-    return reports
+def list_reports(
+    status: Optional[ReportStatus] = None,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_id),
+):
+    """Organizations: reports assigned to them. Citizens: their own reports."""
+    user_id = int(current_user["sub"])
+    if current_user["role"] == "citizen":
+        query = select(Report).where(Report.reporter_id == user_id)
+    elif current_user["role"] == "organization":
+        org_id = _get_org_id(db, user_id)
+        if org_id is None:
+            raise HTTPException(status_code=404, detail="Organization profile not found")
+        query = select(Report).where(Report.organization_id == org_id)
+    else:
+        raise HTTPException(status_code=403, detail="Not allowed")
+
+    if status is not None:
+        query = query.where(Report.status == status)
+    return db.exec(query.order_by(Report.created_at.desc())).all()
 
 
 @router.get("/mine", response_model=list[ReportResponse])
@@ -84,18 +116,28 @@ def get_my_reports(
 
 
 @router.get("/{report_id}", response_model=ReportResponse)
-def get_report(report_id: int, db: Session = Depends(get_db)):
+def get_report(
+    report_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_id),
+):
     report = db.get(Report, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
+    _ensure_can_view(db, report, current_user)
     return report
 
 
 @router.get("/{report_id}/history", response_model=list[StatusHistoryResponse])
-def get_report_history(report_id: int, db: Session = Depends(get_db)):
+def get_report_history(
+    report_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_id),
+):
     report = db.get(Report, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
+    _ensure_can_view(db, report, current_user)
 
     history = db.exec(
         select(StatusHistory)
@@ -123,19 +165,25 @@ def update_status(
     if org_id is None or report.organization_id != org_id:
         raise HTTPException(status_code=403, detail="Only the assigned organization can update status")
 
-    report.status = payload.status
-    db.add(report)
-    db.commit()
-    db.refresh(report)
+    if payload.status == ReportStatus.waiting_for_org:
+        raise HTTPException(
+            status_code=400,
+            detail="Organizations cannot set a report back to waiting_for_org",
+        )
 
-    history = StatusHistory(
-        report_id=report.id,
-        status=payload.status,
-        note=payload.note,
-        changed_by_id=int(current_user["sub"]),
+    report.status = payload.status
+    report.updated_at = datetime.utcnow()
+    db.add(report)
+    db.add(
+        StatusHistory(
+            report_id=report.id,
+            status=payload.status,
+            note=payload.note,
+            changed_by_id=int(current_user["sub"]),
+        )
     )
-    db.add(history)
-    db.commit()
+    db.commit()  # report change and history row commit together
+    db.refresh(report)
 
     return report
 
